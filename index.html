@@ -26,7 +26,10 @@ button{cursor:pointer;transition:transform .12s ease,background-color .2s ease,b
 button:active{transform:scale(.95)}
 :focus-visible{outline:2px solid var(--red-hi);outline-offset:2px}
 
-#map{position:fixed;inset:0;z-index:0;background:#0a0a0e}
+#map{position:fixed;inset:0;z-index:0;background:#dbe4ea;transition:background-color .5s}
+#map.night{background:#0a0a0e}
+.osm-tiles{transition:filter .6s ease}
+#map.night .osm-tiles{filter:invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.5)}
 .leaflet-control-attribution{background:rgba(7,7,10,.7)!important;color:#8b8b98!important;font-size:10px}
 .leaflet-control-attribution a{color:#ff8a95!important}
 .leaflet-bar{border:1px solid var(--line)!important;box-shadow:0 0 14px rgba(0,0,0,.6)!important}
@@ -292,17 +295,13 @@ textarea.field{resize:vertical;min-height:88px}
 
   /* ---------- Mapa ---------- */
   var map = L.map('map',{zoomControl:false}).setView([20.6597,-103.3496],13);
-  var nightTiles = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{
-    subdomains:'abcd', maxZoom:20,
-    attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
-  });
-  var dayTiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
-    maxZoom:19,
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
+    maxZoom:19, className:'osm-tiles',
     attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-  });
+  }).addTo(map);
   function applyTheme(){
-    if(theme === 'dia'){ if(map.hasLayer(nightTiles)) map.removeLayer(nightTiles); if(!map.hasLayer(dayTiles)) dayTiles.addTo(map); }
-    else { if(map.hasLayer(dayTiles)) map.removeLayer(dayTiles); if(!map.hasLayer(nightTiles)) nightTiles.addTo(map); }
+    // modo noche = mismos mosaicos de OSM con un filtro de color (sin llaves ni servicios extra)
+    map.getContainer().classList.toggle('night', theme !== 'dia');
     $('m-theme').textContent = theme === 'dia' ? 'Cambiar a mapa de noche' : 'Cambiar a mapa de día';
   }
   L.control.zoom({position:'topright'}).addTo(map);
