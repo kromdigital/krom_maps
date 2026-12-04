@@ -161,6 +161,20 @@ textarea.field{resize:vertical;min-height:88px}
   box-shadow:0 0 22px var(--glow);opacity:0;pointer-events:none;transition:opacity .25s,transform .35s var(--ease-out)}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 
+/* Inicio de sesión */
+#login{position:fixed;inset:0;z-index:1900;display:grid;place-items:center;padding:20px;background:var(--ink);
+  background-image:linear-gradient(rgba(225,29,46,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(225,29,46,.07) 1px,transparent 1px);background-size:38px 38px}
+#login[hidden]{display:none}
+#login-form{position:relative;width:min(380px,100%);background:var(--panel);border:1px solid var(--line);border-top:2px solid var(--red);border-radius:18px;padding:26px 22px 22px;
+  box-shadow:0 0 40px rgba(225,29,46,.22),0 12px 40px rgba(0,0,0,.7);animation:rise .5s var(--ease-out) both}
+#login-form h2{margin:0 0 18px;text-align:center;font-family:var(--display);font-size:18px;letter-spacing:.04em}
+.hex-logo.small{width:64px;height:64px;font-size:22px;margin-bottom:14px;animation:none}
+#l-error{min-height:20px;margin:0 0 10px;color:var(--red-hi);font-size:14px;font-weight:600}
+#l-go{width:100%;min-height:50px;border:0;border-radius:12px;background:var(--red);color:#fff;font-weight:700;font-size:16px;box-shadow:0 4px 18px rgba(225,29,46,.4)}
+#l-go:disabled{opacity:.6}
+#menu button[hidden]{display:none}
+#menu p{white-space:pre-line}
+
 /* Pantalla de inicio */
 #splash{position:fixed;inset:0;z-index:2000;display:grid;place-items:center;background:var(--ink);
   background-image:linear-gradient(rgba(225,29,46,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(225,29,46,.07) 1px,transparent 1px);background-size:38px 38px;
@@ -229,11 +243,23 @@ textarea.field{resize:vertical;min-height:88px}
   <button id="m-json">Guardar copia (JSON)</button>
   <button id="m-csv">Exportar a Excel (CSV)</button>
   <button id="m-import">Restaurar copia</button>
+  <button id="m-logout" hidden>Cerrar sesión</button>
   <button id="m-clear" class="danger">Borrar todo</button>
   <input id="file" type="file" accept="application/json,.json" hidden>
 </div>
 
 <div id="toast" role="status" aria-live="polite"></div>
+
+<div id="login" hidden>
+  <form id="login-form">
+    <div class="hex-logo small">KD</div>
+    <h2>Entrar al mapa</h2>
+    <input id="l-email" class="field" type="email" placeholder="Correo" autocomplete="username" required>
+    <input id="l-pass" class="field" type="password" placeholder="Contraseña" autocomplete="current-password" required>
+    <p id="l-error" role="alert"></p>
+    <button id="l-go" type="submit">Entrar</button>
+  </form>
+</div>
 
 <div id="splash" aria-hidden="true">
   <div class="splash-in">
@@ -245,8 +271,21 @@ textarea.field{resize:vertical;min-height:88px}
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script>
 (function(){
+  /* Pega aquí la configuración de tu app web de Firebase.
+     Mientras diga PEGA_AQUI, el mapa funciona solo en este dispositivo (sin nube). */
+  var FIREBASE_CONFIG = {
+    apiKey: 'AIzaSyDOX16xeHR8bGs2eCjLaqrMegvoDtsuuMg',
+    authDomain: 'krom-maps.firebaseapp.com',
+    projectId: 'krom-maps',
+    appId: '1:121268155482:web:d91157d79c58bfd60e9463'
+  };
+  var CLOUD = typeof firebase !== 'undefined' && String(FIREBASE_CONFIG.apiKey).indexOf('PEGA') !== 0;
+
   var KEY = 'krom-prospeccion-v1';
   var STATUS = {
     pendiente:  {label:'Por visitar', color:'#e5e7eb', fg:'#0d0d12', icon:'•'},
@@ -269,6 +308,10 @@ textarea.field{resize:vertical;min-height:88px}
   var popIds = new Set(); // pines que se animan al dibujarse
   var prevCounts = null;
   var markers = new Map();
+  var auth = null, db = null, user = null, col = null, unsub = null;
+  var lastSent = {};      // lo último que se envió/recibió de la nube, por id
+  var syncedFor = null;   // uid de la cuenta con la que este dispositivo ya se sincronizó
+  var firstSnap = true, synced = false, errAt = 0;
 
   function $(id){ return document.getElementById(id); }
   function esc(s){ return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
@@ -285,12 +328,14 @@ textarea.field{resize:vertical;min-height:88px}
         if(Array.isArray(d.places)) places = d.places;
         if(Array.isArray(d.visible)) visible = new Set(d.visible);
         if(d.theme === 'dia' || d.theme === 'noche') theme = d.theme;
+        if(typeof d.syncedFor === 'string') syncedFor = d.syncedFor;
       }
     }catch(e){}
   }
   function save(){
-    try{ localStorage.setItem(KEY, JSON.stringify({places:places, visible:Array.from(visible), theme:theme})); }
+    try{ localStorage.setItem(KEY, JSON.stringify({places:places, visible:Array.from(visible), theme:theme, syncedFor:syncedFor})); }
     catch(e){ toast('No se pudo guardar en este navegador'); }
+    cloudPush();
   }
 
   /* ---------- Mapa ---------- */
@@ -538,7 +583,7 @@ textarea.field{resize:vertical;min-height:88px}
     var m = $('menu');
     if(m.hidden){
       var c = {}; places.forEach(function(p){ c[p.status] = (c[p.status]||0)+1; });
-      $('menu-stats').textContent = places.length + ' negocios · ' + (c.interesado||0) + ' interesados · ' + (c.cliente||0) + ' clientes';
+      $('menu-stats').textContent = places.length + ' negocios · ' + (c.interesado||0) + ' interesados · ' + (c.cliente||0) + ' clientes' + (user ? '\n' + user.email : '');
     }
     m.hidden = !m.hidden;
   });
@@ -602,11 +647,131 @@ textarea.field{resize:vertical;min-height:88px}
   $('m-clear').addEventListener('click', function(){
     hideMenu();
     if(!places.length){ toast('No hay nada que borrar'); return; }
-    if(!confirm('¿Borrar los '+places.length+' negocios? Guarda una copia antes si los necesitas. Esto no se puede deshacer.')) return;
+    if(!confirm('¿Borrar los '+places.length+' negocios' + (CLOUD ? ' (también en la nube y en tus otros dispositivos)' : '') + '? Guarda una copia antes si los necesitas. Esto no se puede deshacer.')) return;
     places = []; current = null; freshId = null; selectedId = null;
     sheet.classList.remove('open'); document.body.classList.remove('sheet-open');
     save(); render();
   });
+
+  /* ---------- Nube (Firebase: sesión + Firestore) ---------- */
+  function cleanDoc(p){
+    return {id:p.id, name:p.name||'', phone:p.phone||'', notes:p.notes||'', status: STATUS[p.status] ? p.status : 'pendiente',
+      lat:p.lat, lng:p.lng, created:p.created||Date.now(), updated:p.updated||Date.now()};
+  }
+  function cloudError(){
+    if(Date.now() - errAt > 8000){ errAt = Date.now(); toast('No se pudo sincronizar con la nube'); }
+  }
+  function cloudPush(){
+    if(!CLOUD || !col || !synced) return;
+    var ids = {};
+    places.forEach(function(p){
+      ids[p.id] = 1;
+      var d = cleanDoc(p), j = JSON.stringify(d);
+      if(lastSent[p.id] !== j){
+        lastSent[p.id] = j;
+        col.doc(p.id).set(d).catch(function(){ delete lastSent[p.id]; cloudError(); });
+      }
+    });
+    Object.keys(lastSent).forEach(function(id){
+      if(!ids[id]){ delete lastSent[id]; col.doc(id).delete().catch(cloudError); }
+    });
+  }
+  function hideSheetUI(){ sheet.classList.remove('open'); document.body.classList.remove('sheet-open'); }
+
+  function startSync(u){
+    stopSync();
+    user = u; firstSnap = true; synced = false; lastSent = {};
+    col = db.collection('users').doc(u.uid).collection('places');
+    unsub = col.onSnapshot(onSnap, function(err){ console.error(err); cloudError(); });
+  }
+  function stopSync(){
+    if(unsub){ unsub(); unsub = null; }
+    col = null; user = null; synced = false; firstSnap = true; lastSent = {};
+  }
+
+  function onSnap(snap){
+    if(!user) return;
+    if(firstSnap){
+      // un caché vacío en un equipo que ya estaba sincronizado no es de fiar: esperar al servidor
+      if(snap.metadata.fromCache && snap.empty && syncedFor === user.uid) return;
+      firstSnap = false;
+      var cloud = snap.docs.map(function(d){ return cleanDoc(d.data()); });
+      if(syncedFor === user.uid){ places = cloud; }
+      else {
+        var ids = {}; cloud.forEach(function(c){ ids[c.id] = 1; });
+        places = cloud.concat(places.filter(function(p){ return !ids[p.id]; })); // une lo local con lo de la nube
+      }
+      lastSent = {}; cloud.forEach(function(c){ lastSent[c.id] = JSON.stringify(c); });
+      syncedFor = user.uid; synced = true;
+      if(current){ current = null; selectedId = null; hideSheetUI(); }
+      popIds = new Set(places.map(function(p){ return p.id; }));
+      save(); render(); fitAll();
+      toast('Sincronizado');
+      return;
+    }
+    var changed = false;
+    snap.docChanges().forEach(function(ch){
+      if(ch.doc.metadata.hasPendingWrites) return; // cambios propios
+      var d = cleanDoc(ch.doc.data());
+      var i = places.findIndex(function(x){ return x.id === d.id; });
+      if(ch.type === 'removed'){
+        if(i >= 0){ places.splice(i,1); changed = true; }
+        delete lastSent[d.id];
+        if(current && current.id === d.id){ current = null; selectedId = null; hideSheetUI(); toast('Ese negocio se eliminó desde otro dispositivo'); }
+      } else {
+        var j = JSON.stringify(d);
+        if(i >= 0 && JSON.stringify(cleanDoc(places[i])) === j){ lastSent[d.id] = j; return; }
+        if(i >= 0) places[i] = d; else places.push(d);
+        lastSent[d.id] = j; popIds.add(d.id); changed = true;
+        if(current && current.id === d.id){
+          current = d; renderStatusGrid(false); renderMeta(); updateCall();
+          if(!sheet.contains(document.activeElement)){ $('f-name').value = d.name; $('f-phone').value = d.phone; $('f-notes').value = d.notes; }
+        }
+      }
+    });
+    if(changed){ save(); render(); }
+  }
+
+  function authMsg(code){
+    if(code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found' || code === 'auth/invalid-email') return 'Correo o contraseña incorrectos';
+    if(code === 'auth/too-many-requests') return 'Demasiados intentos. Espera unos minutos.';
+    if(code === 'auth/network-request-failed') return 'Sin conexión a internet';
+    return 'No se pudo iniciar sesión';
+  }
+
+  function initCloud(){
+    firebase.initializeApp(FIREBASE_CONFIG);
+    auth = firebase.auth();
+    db = firebase.firestore();
+    db.enablePersistence({synchronizeTabs:true}).catch(function(){}); // guarda una copia local para usarlo sin señal
+    $('m-logout').hidden = false;
+
+    auth.onAuthStateChanged(function(u){
+      if(u){ $('login').hidden = true; startSync(u); }
+      else { stopSync(); $('login').hidden = false; }
+    });
+
+    $('login-form').addEventListener('submit', function(e){
+      e.preventDefault();
+      $('l-error').textContent = '';
+      $('l-go').disabled = true;
+      auth.signInWithEmailAndPassword($('l-email').value.trim(), $('l-pass').value)
+        .catch(function(err){ $('l-error').textContent = authMsg(err && err.code); })
+        .then(function(){ $('l-go').disabled = false; });
+    });
+
+    $('m-logout').addEventListener('click', function(){
+      hideMenu();
+      if(!confirm('¿Cerrar sesión? Los negocios seguirán guardados en la nube.')) return;
+      stopSync();                    // primero detener la nube para no borrar nada allá
+      places = []; syncedFor = null; current = null; selectedId = null; hideSheetUI();
+      save(); render();
+      auth.signOut();
+    });
+
+    window.addEventListener('offline', function(){ toast('Sin conexión: tus cambios se guardan y se sincronizan al volver'); });
+    window.addEventListener('online', function(){ toast('Conexión recuperada'); });
+  }
 
   /* ---------- Avisos ---------- */
   var toastTimer;
@@ -643,6 +808,7 @@ textarea.field{resize:vertical;min-height:88px}
   render();
   updateLabels();
   if(places.length) fitAll();
+  if(CLOUD) initCloud();
 
   if(seen || reduce){ splash.classList.add('hide'); splashDone = true; setTimeout(function(){ if(splash.parentNode) splash.parentNode.removeChild(splash); }, 100); if(!places.length) setTimeout(function(){ toast('Toca + para agregar tu primer negocio'); }, 600); }
   else { splash.addEventListener('click', hideSplash); setTimeout(hideSplash, 2100); }
