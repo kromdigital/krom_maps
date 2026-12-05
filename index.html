@@ -311,7 +311,7 @@ textarea.field{resize:vertical;min-height:88px}
   var auth = null, db = null, user = null, col = null, unsub = null;
   var lastSent = {};      // lo último que se envió/recibió de la nube, por id
   var syncedFor = null;   // uid de la cuenta con la que este dispositivo ya se sincronizó
-  var firstSnap = true, synced = false, errAt = 0;
+  var firstSnap = true, synced = false, errAt = 0, cloudState = 'sin iniciar sesión';
 
   function $(id){ return document.getElementById(id); }
   function esc(s){ return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
@@ -583,7 +583,7 @@ textarea.field{resize:vertical;min-height:88px}
     var m = $('menu');
     if(m.hidden){
       var c = {}; places.forEach(function(p){ c[p.status] = (c[p.status]||0)+1; });
-      $('menu-stats').textContent = places.length + ' negocios · ' + (c.interesado||0) + ' interesados · ' + (c.cliente||0) + ' clientes' + (user ? '\n' + user.email : '');
+      $('menu-stats').textContent = places.length + ' negocios · ' + (c.interesado||0) + ' interesados · ' + (c.cliente||0) + ' clientes' + (user ? '\n' + user.email : '') + (CLOUD ? '\nNube: ' + cloudState : '\nNube: no configurada');
     }
     m.hidden = !m.hidden;
   });
@@ -658,8 +658,10 @@ textarea.field{resize:vertical;min-height:88px}
     return {id:p.id, name:p.name||'', phone:p.phone||'', notes:p.notes||'', status: STATUS[p.status] ? p.status : 'pendiente',
       lat:p.lat, lng:p.lng, created:p.created||Date.now(), updated:p.updated||Date.now()};
   }
-  function cloudError(){
-    if(Date.now() - errAt > 8000){ errAt = Date.now(); toast('No se pudo sincronizar con la nube'); }
+  function cloudError(err){
+    var code = (err && (err.code || err.message)) ? String(err.code || err.message).replace('firestore/','').slice(0,60) : 'desconocido';
+    cloudState = 'error (' + code + ')';
+    if(Date.now() - errAt > 8000){ errAt = Date.now(); toast('No se pudo sincronizar: ' + code); }
   }
   function cloudPush(){
     if(!CLOUD || !col || !synced) return;
@@ -669,7 +671,7 @@ textarea.field{resize:vertical;min-height:88px}
       var d = cleanDoc(p), j = JSON.stringify(d);
       if(lastSent[p.id] !== j){
         lastSent[p.id] = j;
-        col.doc(p.id).set(d).catch(function(){ delete lastSent[p.id]; cloudError(); });
+        col.doc(p.id).set(d).catch(function(e){ delete lastSent[p.id]; cloudError(e); });
       }
     });
     Object.keys(lastSent).forEach(function(id){
@@ -682,11 +684,12 @@ textarea.field{resize:vertical;min-height:88px}
     stopSync();
     user = u; firstSnap = true; synced = false; lastSent = {};
     col = db.collection('users').doc(u.uid).collection('places');
-    unsub = col.onSnapshot(onSnap, function(err){ console.error(err); cloudError(); });
+    cloudState = 'conectando…';
+    unsub = col.onSnapshot(onSnap, function(err){ console.error(err); cloudError(err); });
   }
   function stopSync(){
     if(unsub){ unsub(); unsub = null; }
-    col = null; user = null; synced = false; firstSnap = true; lastSent = {};
+    col = null; user = null; synced = false; firstSnap = true; lastSent = {}; cloudState = 'sin iniciar sesión';
   }
 
   function onSnap(snap){
@@ -702,7 +705,7 @@ textarea.field{resize:vertical;min-height:88px}
         places = cloud.concat(places.filter(function(p){ return !ids[p.id]; })); // une lo local con lo de la nube
       }
       lastSent = {}; cloud.forEach(function(c){ lastSent[c.id] = JSON.stringify(c); });
-      syncedFor = user.uid; synced = true;
+      syncedFor = user.uid; synced = true; cloudState = 'conectado (' + cloud.length + ' en la nube)';
       if(current){ current = null; selectedId = null; hideSheetUI(); }
       popIds = new Set(places.map(function(p){ return p.id; }));
       save(); render(); fitAll();
